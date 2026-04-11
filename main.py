@@ -9,15 +9,13 @@ import joblib
 import json
 import os
 
-# ================================
+
 # APP INIT
-# ================================
 
 app = FastAPI(title="BMC Pricing & Prediction Service")
 
-# ================================
+
 # FIRESTORE INIT
-# ================================
 
 db = None
 
@@ -44,9 +42,8 @@ def init_firestore():
     except Exception as e:
         raise RuntimeError(f"Firestore initialization failed: {str(e)}")
 
-# ================================
+
 # MODEL LOADING
-# ================================
 
 MODEL_PATHS = {
     "1d": "models/random_forest_1d.joblib",
@@ -75,21 +72,7 @@ def load_models():
 
 load_models()
 
-# ================================
-# HEALTH CHECK
-# ================================
-
-@app.get("/")
-def root():
-    return {"message": "BMC Backend Running"}
-
-@app.get("/health")
-def health():
-    return {"status": "ok"}
-
-# ================================
-# RAW -> BASELINE RECOMPUTE
-# ================================
+# RAW BASELINE RECOMPUTE
 
 def get_recent_raw_market_prices(days: int = 7):
     firestore_db = init_firestore()
@@ -181,9 +164,7 @@ def recompute_baseline_daily_prices(days: int = 7):
         "updated_dates": updated_dates
     }
 
-# ================================
 # BASELINE DATA
-# ================================
 
 def get_baseline_daily_series():
     firestore_db = init_firestore()
@@ -216,9 +197,7 @@ def get_forecast_target_date_from_latest_baseline(latest_baseline_date_str: str)
     target_date = latest_baseline_date + timedelta(days=1)
     return target_date.strftime("%Y-%m-%d")
 
-# ================================
 # FEATURE ENGINEERING
-# ================================
 
 def build_latest_features_from_baseline_series():
     series = get_baseline_daily_series()
@@ -246,9 +225,7 @@ def build_latest_features_from_baseline_series():
         "features": features_dict
     }
 
-# ================================
 # PREDICTION
-# ================================
 
 def generate_forecasts(features_dict):
     results = {}
@@ -266,9 +243,7 @@ def generate_forecasts(features_dict):
 
     return results
 
-# ================================
 # PREVIOUS DAY MOVEMENT
-# ================================
 
 def get_previous_day_market_movement(forecast_date: str):
     firestore_db = init_firestore()
@@ -289,9 +264,7 @@ def get_previous_day_market_movement(forecast_date: str):
 
     return float(pricing.get("market_movement_value", 0.0))
 
-# ================================
 # SAVE FORECAST
-# ================================
 
 def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, latest_baseline_date):
     firestore_db = init_firestore()
@@ -335,9 +308,7 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, la
         "pricing": firestore_payload["pricing"]
     }
 
-# ================================
 # MARKET MOVEMENT HELPERS
-# ================================
 
 def get_completed_transaction_prices_for_date(target_date_str: str):
     firestore_db = init_firestore()
@@ -452,9 +423,7 @@ def update_market_movement_in_firestore(forecast_date: str, threshold: int = 6):
         "completed_prices_used": completed_prices
     }
 
-# ================================
 # ENDPOINTS
-# ================================
 
 @app.post("/recompute-baselines")
 def recompute_baselines():
