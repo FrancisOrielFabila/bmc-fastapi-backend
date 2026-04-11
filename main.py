@@ -88,6 +88,100 @@ def health():
     return {"status": "ok"}
 
 # ================================
+# RAW -> BASELINE RECOMPUTE
+# ================================
+
+def get_recent_raw_market_prices(days: int = 7):
+    firestore_db = init_firestore()
+
+    cutoff_date = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+
+    docs = firestore_db.collection("raw_market_prices") \
+        .where(filter=FieldFilter("date", ">=", cutoff_date)) \
+        .get()
+
+    rows = []
+
+    for doc in docs:
+        data = doc.to_dict()
+
+        if "date" not in data:
+            continue
+        if "market" not in data:
+            continue
+        if "pricePerKg" not in data:
+            continue
+
+        try:
+            price = float(data["pricePerKg"])
+        except (TypeError, ValueError):
+            continue
+
+        rows.append({
+            "date": data["date"],
+            "market": str(data["market"]).strip(),
+            "pricePerKg": price
+        })
+
+    return rows
+
+
+def recompute_baseline_daily_prices(days: int = 7):
+    firestore_db = init_firestore()
+
+    raw_rows = get_recent_raw_market_prices(days=days)
+
+    if not raw_rows:
+        raise ValueError(f"No raw_market_prices records found in the last {days} days.")
+
+    grouped = {}
+
+    for row in raw_rows:
+        date_str = row["date"]
+
+        if date_str not in grouped:
+            grouped[date_str] = {
+                "prices": [],
+                "markets": set()
+            }
+
+        grouped[date_str]["prices"].append(float(row["pricePerKg"]))
+        grouped[date_str]["markets"].add(row["market"])
+
+    updated_dates = []
+
+    for date_str in sorted(grouped.keys()):
+        prices = grouped[date_str]["prices"]
+        markets = sorted(list(grouped[date_str]["markets"]))
+
+        if not prices:
+            continue
+
+        baseline_price = round(float(sum(prices) / len(prices)), 2)
+
+        payload = {
+            "date": date_str,
+            "baseline_price": baseline_price,
+            "source_count": len(markets),
+            "sources_used": markets,
+            "created_at": firestore.SERVER_TIMESTAMP
+        }
+
+        firestore_db.collection("baseline_daily_prices").document(date_str).set(payload)
+        updated_dates.append({
+            "date": date_str,
+            "baseline_price": baseline_price,
+            "source_count": len(markets),
+            "sources_used": markets
+        })
+
+    return {
+        "days_window": days,
+        "updated_count": len(updated_dates),
+        "updated_dates": updated_dates
+    }
+
+# ================================
 # BASELINE DATA
 # ================================
 
@@ -115,6 +209,12 @@ def get_baseline_daily_series():
         raise ValueError(f"Not enough data. Found {len(series)}")
 
     return series
+
+
+def get_forecast_target_date_from_latest_baseline(latest_baseline_date_str: str):
+    latest_baseline_date = datetime.strptime(latest_baseline_date_str, "%Y-%m-%d")
+    target_date = latest_baseline_date + timedelta(days=1)
+    return target_date.strftime("%Y-%m-%d")
 
 # ================================
 # FEATURE ENGINEERING
@@ -193,7 +293,7 @@ def get_previous_day_market_movement(forecast_date: str):
 # SAVE FORECAST
 # ================================
 
-def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts):
+def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, latest_baseline_date):
     firestore_db = init_firestore()
 
     predicted_price = float(forecasts["pred_1d"])
@@ -202,6 +302,7 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts):
 
     firestore_payload = {
         "date": forecast_date,
+        "baseline_reference_date": latest_baseline_date,
 
         "forecast": {
             "pred_1d": forecasts["pred_1d"],
@@ -229,6 +330,7 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts):
 
     return {
         "date": forecast_date,
+        "baseline_reference_date": latest_baseline_date,
         "forecast": firestore_payload["forecast"],
         "pricing": firestore_payload["pricing"]
     }
@@ -354,16 +456,58 @@ def update_market_movement_in_firestore(forecast_date: str, threshold: int = 6):
 # ENDPOINTS
 # ================================
 
+@app.post("/recompute-baselines")
+def recompute_baselines():
+    try:
+        result = recompute_baseline_daily_prices(days=7)
+
+        return {
+            "message": "Baseline daily prices recomputed successfully.",
+            "data": result
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/baseline-daily-prices")
+def get_baseline_daily_prices():
+    try:
+        firestore_db = init_firestore()
+
+        docs = firestore_db.collection("baseline_daily_prices") \
+            .order_by("date") \
+            .get()
+
+        results = []
+
+        for doc in docs:
+            data = doc.to_dict()
+            results.append(data)
+
+        return {
+            "count": len(results),
+            "data": results
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/generate-forecast")
 def generate_forecast():
     try:
         feature_result = build_latest_features_from_baseline_series()
         forecasts = generate_forecasts(feature_result["features"])
 
+        latest_baseline_date = feature_result["latest_date"]
+        forecast_target_date = get_forecast_target_date_from_latest_baseline(latest_baseline_date)
+
         saved = save_daily_forecast_to_firestore(
-            feature_result["latest_date"],
+            forecast_target_date,
             feature_result["features"],
-            forecasts
+            forecasts,
+            latest_baseline_date
         )
 
         return {"message": "Forecast saved", "data": saved}
@@ -375,9 +519,10 @@ def generate_forecast():
 @app.get("/forecast/today")
 def get_forecast_today():
     try:
-        date = build_latest_features_from_baseline_series()["latest_date"]
+        latest_baseline_date = build_latest_features_from_baseline_series()["latest_date"]
+        forecast_target_date = get_forecast_target_date_from_latest_baseline(latest_baseline_date)
 
-        doc = init_firestore().collection("daily_forecasts").document(date).get()
+        doc = init_firestore().collection("daily_forecasts").document(forecast_target_date).get()
 
         if not doc.exists:
             raise HTTPException(status_code=404, detail="No forecast found")
@@ -387,6 +532,7 @@ def get_forecast_today():
 
         return {
             "date": data["date"],
+            "baseline_reference_date": data.get("baseline_reference_date"),
             "pred_1d": forecast.get("pred_1d"),
             "pred_7d": forecast.get("pred_7d"),
             "pred_14d": forecast.get("pred_14d"),
@@ -402,9 +548,10 @@ def get_forecast_today():
 @app.get("/pricing/today")
 def get_pricing_today():
     try:
-        date = build_latest_features_from_baseline_series()["latest_date"]
+        latest_baseline_date = build_latest_features_from_baseline_series()["latest_date"]
+        forecast_target_date = get_forecast_target_date_from_latest_baseline(latest_baseline_date)
 
-        doc = init_firestore().collection("daily_forecasts").document(date).get()
+        doc = init_firestore().collection("daily_forecasts").document(forecast_target_date).get()
 
         if not doc.exists:
             raise HTTPException(status_code=404, detail="No pricing data found")
@@ -414,6 +561,7 @@ def get_pricing_today():
 
         return {
             "date": data["date"],
+            "baseline_reference_date": data.get("baseline_reference_date"),
             "predicted_price": pricing.get("predicted_price"),
             "previous_day_market_movement": pricing.get("previous_day_market_movement", 0),
             "average_completed_transaction_price": pricing.get("average_completed_transaction_price"),
@@ -432,8 +580,8 @@ def get_pricing_today():
 @app.post("/update-market-movement")
 def update_market_movement():
     try:
-        feature_result = build_latest_features_from_baseline_series()
-        forecast_date = feature_result["latest_date"]
+        latest_baseline_date = build_latest_features_from_baseline_series()["latest_date"]
+        forecast_date = get_forecast_target_date_from_latest_baseline(latest_baseline_date)
 
         updated_data = update_market_movement_in_firestore(
             forecast_date=forecast_date,
