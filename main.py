@@ -277,6 +277,15 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, la
     predicted_price = float(forecasts["pred_1d"])
     previous_day_market_movement = get_previous_day_market_movement(forecast_date)
     current_market_price = predicted_price + previous_day_market_movement
+    pricing_response = {
+        "predicted_price": predicted_price,
+        "previous_day_market_movement": previous_day_market_movement,
+        "average_completed_transaction_price": None,
+        "market_movement_value": 0.0,
+        "current_market_price": round(current_market_price, 2),
+        "completed_transaction_count": 0,
+        "threshold_reached": False
+    }
 
     forecast_payload = {
         "date": forecast_date,
@@ -297,25 +306,19 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, la
     market_price_payload = {
         "date": forecast_date,
         "baseline_reference_date": latest_baseline_date,
-        "predicted_price": predicted_price,
-        "previous_day_market_movement": previous_day_market_movement,
-        "average_completed_transaction_price": None,
-        "market_movement_value": 0.0,
-        "current_market_price": round(current_market_price, 2),
-        "completed_transaction_count": 0,
-        "threshold_reached": False,
+        **pricing_response,
         "created_at": firestore.SERVER_TIMESTAMP,
         "updated_at": firestore.SERVER_TIMESTAMP
     }
 
     firestore_db.collection("daily_forecasts").document(forecast_date).set(forecast_payload)
-    firestore_db.collection("daily_market_prices").document(forecast_date).set(market_price_payload)
+    firestore_db.collection("daily_market_prices").document(forecast_date).set(market_price_payload, merge=True)
 
     return {
         "date": forecast_date,
         "baseline_reference_date": latest_baseline_date,
         "forecast": forecast_payload["forecast"],
-        "pricing": market_price_payload
+        "pricing": pricing_response
     }
 
 
@@ -386,16 +389,49 @@ def calculate_market_movement_state(
 def update_market_movement_in_firestore(forecast_date: str, threshold: int = 6):
     firestore_db = init_firestore()
 
-    doc_ref = firestore_db.collection("daily_market_prices").document(forecast_date)
-    doc = doc_ref.get()
+    market_doc_ref = firestore_db.collection("daily_market_prices").document(forecast_date)
+    market_doc = market_doc_ref.get()
 
-    if not doc.exists:
-        raise ValueError(f"No daily_market_prices document found for {forecast_date}")
+    if market_doc.exists:
+        market_price_data = market_doc.to_dict()
+    else:
+        market_price_data = {}
 
-    market_price_data = doc.to_dict()
+    predicted_price = market_price_data.get("predicted_price")
+    previous_day_market_movement = market_price_data.get("previous_day_market_movement")
 
-    if "predicted_price" not in market_price_data:
-        raise ValueError(f"'predicted_price' missing in daily_market_prices document for {forecast_date}")
+    if predicted_price is None:
+        forecast_doc = firestore_db.collection("daily_forecasts").document(forecast_date).get()
+
+        if not forecast_doc.exists:
+            raise ValueError(f"No daily_forecasts document found for {forecast_date}")
+
+        forecast_data = forecast_doc.to_dict()
+        forecast_map = forecast_data.get("forecast", {})
+        predicted_price = forecast_map.get("pred_1d")
+
+        if predicted_price is None:
+            raise ValueError(f"'forecast.pred_1d' missing in daily_forecasts document for {forecast_date}")
+
+        if previous_day_market_movement is None:
+            previous_day_market_movement = get_previous_day_market_movement(forecast_date)
+
+        initial_payload = {
+            "date": forecast_date,
+            "baseline_reference_date": forecast_data.get("baseline_reference_date"),
+            "predicted_price": float(predicted_price),
+            "previous_day_market_movement": float(previous_day_market_movement or 0.0),
+            "average_completed_transaction_price": None,
+            "market_movement_value": 0.0,
+            "current_market_price": round(float(predicted_price) + float(previous_day_market_movement or 0.0), 2),
+            "completed_transaction_count": 0,
+            "threshold_reached": False,
+            "created_at": firestore.SERVER_TIMESTAMP,
+            "updated_at": firestore.SERVER_TIMESTAMP
+        }
+
+        market_doc_ref.set(initial_payload, merge=True)
+        market_price_data = initial_payload
 
     predicted_price = float(market_price_data["predicted_price"])
     previous_day_market_movement = float(market_price_data.get("previous_day_market_movement", 0.0))
@@ -410,6 +446,9 @@ def update_market_movement_in_firestore(forecast_date: str, threshold: int = 6):
     )
 
     update_payload = {
+        "date": forecast_date,
+        "predicted_price": predicted_price,
+        "previous_day_market_movement": previous_day_market_movement,
         "average_completed_transaction_price": movement_state["average_completed_transaction_price"],
         "market_movement_value": movement_state["market_movement_value"],
         "current_market_price": movement_state["current_market_price"],
@@ -418,7 +457,7 @@ def update_market_movement_in_firestore(forecast_date: str, threshold: int = 6):
         "updated_at": firestore.SERVER_TIMESTAMP
     }
 
-    doc_ref.update(update_payload)
+    market_doc_ref.set(update_payload, merge=True)
 
     return {
         "date": forecast_date,
