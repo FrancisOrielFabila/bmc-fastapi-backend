@@ -48,8 +48,7 @@ def init_firestore():
 MODEL_PATHS = {
     "1d": "models/random_forest_1d.joblib",
     "7d": "models/random_forest_7d.joblib",
-    "14d": "models/random_forest_14d.joblib",
-    "30d": "models/random_forest_30d.joblib"
+    "14d": "models/random_forest_14d.joblib"
 }
 
 models = {}
@@ -295,7 +294,6 @@ def save_daily_forecast_to_firestore(forecast_date, features_dict, forecasts, la
             "pred_1d": forecasts["pred_1d"],
             "pred_7d": forecasts["pred_7d"],
             "pred_14d": forecasts["pred_14d"],
-            "pred_30d": forecasts["pred_30d"],
         },
 
         "features_used": features_dict,
@@ -564,8 +562,7 @@ def get_forecast_today():
             "baseline_reference_date": data.get("baseline_reference_date"),
             "pred_1d": forecast.get("pred_1d"),
             "pred_7d": forecast.get("pred_7d"),
-            "pred_14d": forecast.get("pred_14d"),
-            "pred_30d": forecast.get("pred_30d")
+            "pred_14d": forecast.get("pred_14d")
         }
 
     except HTTPException:

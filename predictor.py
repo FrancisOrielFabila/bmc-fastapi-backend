@@ -10,7 +10,6 @@
 #     "1d": "models/random_forest_1d.joblib",
 #     "7d": "models/random_forest_7d.joblib",
 #     "14d": "models/random_forest_14d.joblib",
-#     "30d": "models/random_forest_30d.joblib",
 # }
 
 # models = {}
@@ -52,6 +51,5 @@
 #     results["pred_1d"] = predict_price(models["1d"], features_dict)
 #     results["pred_7d"] = predict_price(models["7d"], features_dict)
 #     results["pred_14d"] = predict_price(models["14d"], features_dict)
-#     results["pred_30d"] = predict_price(models["30d"], features_dict)
 
 #     return results
